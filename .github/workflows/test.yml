@@ -1,0 +1,392 @@
+name: Test
+
+"on":
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Manual verification workflow: builds and tests the library on each host,
+# publishes every artifact to the local Maven repository WITH signing enabled,
+# and verifies the generated artifacts and .asc signatures.
+#
+#   macOS   -> metadata, JVM, Apple klibs, js/wasmJs klibs, darwin JNI,
+#              cross-compiled linuxX64/linuxArm64/mingwX64 klibs and
+#              cross-compiled Linux/Windows JNI artifacts
+#   Linux   -> Android AAR, androidNative klibs, linuxX64/linuxArm64/mingwX64
+#              klibs, linux JNI artifacts (and Android JNI .so per ABI)
+#   Windows -> windows-x86_64 JNI artifact
+jobs:
+  test-macos:
+    name: Test macOS (JVM + Apple + web + cross Linux/MinGW)
+    runs-on: macos-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      # DuckDB is pinned as a git@github.com submodule; fetch it over HTTPS
+      # with the runner token.
+      - name: Check out DuckDB submodule
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --recursive --depth 1
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Setup Emscripten
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          "$HOME/emsdk/emsdk" install latest
+          "$HOME/emsdk/emsdk" activate latest
+          echo "EMSDK=$HOME/emsdk" >> "$GITHUB_ENV"
+
+      - name: Install cross toolchains (MinGW + GNU Linux)
+        run: |
+          command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 || brew install mingw-w64
+          if ! command -v x86_64-linux-gnu-g++ >/dev/null 2>&1; then
+            brew tap messense/macos-cross-toolchains
+            brew trust messense/macos-cross-toolchains || true
+            brew install x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+          fi
+
+      - name: Decode signing key
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+          head -c 16 "$RUNNER_TEMP/signing-key.gpg" | od -c | head -2
+
+      - name: Run JVM, native and web tests
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          :duckdb-kmp:jvmTest
+          :duckdb-kmp:macosArm64Test
+          :duckdb-kmp:jsNodeTest
+          :duckdb-kmp:wasmJsNodeTest
+
+      - name: Compile remaining Apple targets
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          :duckdb-kmp:compileKotlinMacosX64
+          :duckdb-kmp:compileKotlinIosArm64
+          :duckdb-kmp:compileKotlinIosX64
+          :duckdb-kmp:compileKotlinIosSimulatorArm64
+          :duckdb-kmp:compileKotlinTvosArm64
+          :duckdb-kmp:compileKotlinTvosSimulatorArm64
+          :duckdb-kmp:compileKotlinWatchosArm64
+          :duckdb-kmp:compileKotlinWatchosSimulatorArm64
+          :duckdb-kmp:compileKotlinWatchosDeviceArm64
+
+      - name: Publish macOS, Apple, web, cross Linux/MinGW and JNI artifacts to Maven Local
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          :duckdb-kmp:publishKotlinMultiplatformPublicationToMavenLocal
+          :duckdb-kmp:publishJvmPublicationToMavenLocal
+          :duckdb-kmp:publishMacosArm64PublicationToMavenLocal
+          :duckdb-kmp:publishMacosX64PublicationToMavenLocal
+          :duckdb-kmp:publishIosArm64PublicationToMavenLocal
+          :duckdb-kmp:publishIosX64PublicationToMavenLocal
+          :duckdb-kmp:publishIosSimulatorArm64PublicationToMavenLocal
+          :duckdb-kmp:publishTvosArm64PublicationToMavenLocal
+          :duckdb-kmp:publishTvosSimulatorArm64PublicationToMavenLocal
+          :duckdb-kmp:publishWatchosArm64PublicationToMavenLocal
+          :duckdb-kmp:publishWatchosSimulatorArm64PublicationToMavenLocal
+          :duckdb-kmp:publishWatchosDeviceArm64PublicationToMavenLocal
+          :duckdb-kmp:publishJsPublicationToMavenLocal
+          :duckdb-kmp:publishWasmJsPublicationToMavenLocal
+          :duckdb-kmp:publishLinuxX64PublicationToMavenLocal
+          :duckdb-kmp:publishLinuxArm64PublicationToMavenLocal
+          :duckdb-kmp:publishMingwX64PublicationToMavenLocal
+          :jni-jvm-darwin-aarch64:publishToMavenLocal
+          :jni-jvm-darwin-x86_64:publishToMavenLocal
+          :jni-jvm-linux-x86_64:publishToMavenLocal
+          :jni-jvm-linux-aarch64:publishToMavenLocal
+          :jni-jvm-windows-x86_64:publishToMavenLocal
+
+      - name: Verify Maven Local artifacts and signatures
+        run: |
+          set -euo pipefail
+          REPO="$HOME/.m2/repository/cn/enaium/duckdb"
+          for artifact in \
+            duckdb-kmp duckdb-kmp-jvm \
+            duckdb-kmp-macosarm64 duckdb-kmp-macosx64 \
+            duckdb-kmp-iosarm64 duckdb-kmp-iosx64 duckdb-kmp-iossimulatorarm64 \
+            duckdb-kmp-tvosarm64 duckdb-kmp-tvossimulatorarm64 \
+            duckdb-kmp-watchosarm64 duckdb-kmp-watchossimulatorarm64 duckdb-kmp-watchosdevicearm64 \
+            duckdb-kmp-js duckdb-kmp-wasm-js \
+            duckdb-kmp-linuxx64 duckdb-kmp-linuxarm64 duckdb-kmp-mingwx64 \
+            duckdb-kmp-jni-jvm-darwin-aarch64 duckdb-kmp-jni-jvm-darwin-x86_64 \
+            duckdb-kmp-jni-jvm-linux-x86_64 duckdb-kmp-jni-jvm-linux-aarch64 \
+            duckdb-kmp-jni-jvm-windows-x86_64; do
+            if [ ! -d "$REPO/$artifact" ]; then
+              echo "FAIL: missing Maven Local artifact $artifact"
+              exit 1
+            fi
+          done
+          for classifier in darwin-aarch64 darwin-x86_64; do
+            JNI_JAR=$(find "$REPO/duckdb-kmp-jni-jvm-$classifier" -name '*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' -print -quit)
+            unzip -l "$JNI_JAR" | grep -q "cn/enaium/duckdb/native/$classifier/libduckdb_jni.dylib" || {
+              echo "FAIL: dylib missing from $classifier JNI jar"; exit 1;
+            }
+          done
+          for classifier in linux-x86_64 linux-aarch64; do
+            JNI_JAR=$(find "$REPO/duckdb-kmp-jni-jvm-$classifier" -name '*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' -print -quit)
+            unzip -l "$JNI_JAR" | grep -q "cn/enaium/duckdb/native/$classifier/libduckdb_jni.so" || {
+              echo "FAIL: libduckdb_jni.so missing from $classifier JNI jar"; exit 1;
+            }
+          done
+          WINDOWS_JNI_JAR=$(find "$REPO/duckdb-kmp-jni-jvm-windows-x86_64" -name '*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' -print -quit)
+          unzip -l "$WINDOWS_JNI_JAR" | grep -q "cn/enaium/duckdb/native/windows-x86_64/duckdb_jni.dll" || {
+            echo "FAIL: duckdb_jni.dll missing from windows JNI jar"; exit 1;
+          }
+          for target in linuxx64 linuxarm64 mingwx64; do
+            CINTEROP_KLIB=$(find "$REPO/duckdb-kmp-$target" -name '*cinterop-duckdb_kmp.klib' -print -quit)
+            unzip -l "$CINTEROP_KLIB" | grep -q "included/libduckdb_kmp_all.a" || {
+              echo "FAIL: DuckDB archive missing from $target klib"; exit 1;
+            }
+          done
+          test -n "$(find "$REPO" -name '*.klib' -print -quit)" || { echo "FAIL: no klib published"; exit 1; }
+          missing=0
+          while IFS= read -r file; do
+            if [ ! -f "$file.asc" ]; then
+              echo "FAIL: missing signature $file.asc"
+              missing=1
+            elif ! grep -q "BEGIN PGP SIGNATURE" "$file.asc"; then
+              echo "FAIL: invalid signature file $file.asc"
+              missing=1
+            fi
+          done < <(find "$REPO" -type f ! -name '*.asc' ! -name 'maven-metadata*')
+          test "$missing" -eq 0
+          if command -v gpg >/dev/null 2>&1; then
+            gpg --batch --import "$RUNNER_TEMP/signing-key.gpg" >/dev/null 2>&1 || true
+            sample=$(find "$REPO" -name '*.pom.asc' -print -quit)
+            gpg --batch --verify "$sample" "${sample%.asc}"
+          fi
+          echo "OK: signed Maven Local artifacts verified"
+
+  test-linux:
+    name: Test Linux (JVM + Linux + cross + Android)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Check out DuckDB submodule
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --recursive --depth 1
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Install cross-compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+            gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+
+      - name: Install Android SDK components
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-37.0" "platforms;android-37.1" "ndk;27.0.12077973" >/dev/null
+
+      - name: Decode signing key
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+          head -c 16 "$RUNNER_TEMP/signing-key.gpg" | od -c | head -2
+
+      - name: Run JVM, Linux, cross-target and Android native tests
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          :duckdb-kmp:jvmTest
+          :duckdb-kmp:linuxX64Test
+          :duckdb-kmp:linkDebugTestLinuxArm64
+          :duckdb-kmp:linkDebugTestMingwX64
+          :duckdb-kmp:compileKotlinLinuxArm64
+          :duckdb-kmp:compileKotlinAndroidNativeArm64
+          :duckdb-kmp:compileKotlinAndroidNativeArm32
+          :duckdb-kmp:compileKotlinAndroidNativeX64
+          :duckdb-kmp:compileKotlinAndroidNativeX86
+
+      - name: Publish Android, Linux, MinGW, AndroidNative and linux JNI artifacts to Maven Local
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          :duckdb-kmp:publishAndroidPublicationToMavenLocal
+          :duckdb-kmp:publishLinuxX64PublicationToMavenLocal
+          :duckdb-kmp:publishLinuxArm64PublicationToMavenLocal
+          :duckdb-kmp:publishMingwX64PublicationToMavenLocal
+          :duckdb-kmp:publishAndroidNativeArm64PublicationToMavenLocal
+          :duckdb-kmp:publishAndroidNativeArm32PublicationToMavenLocal
+          :duckdb-kmp:publishAndroidNativeX64PublicationToMavenLocal
+          :duckdb-kmp:publishAndroidNativeX86PublicationToMavenLocal
+          :jni-jvm-linux-x86_64:publishToMavenLocal
+          :jni-jvm-linux-aarch64:publishToMavenLocal
+
+      - name: Verify JNI libraries per ABI and static archives
+        run: |
+          set -euo pipefail
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            lib="duckdb-kmp/build/jniLibs/$abi/libduckdb_jni.so"
+            if [ ! -f "$lib" ]; then
+              echo "FAIL: no JNI library for $abi"
+              exit 1
+            fi
+            echo "OK: $abi $(du -h "$lib" | cut -f1)"
+          done
+          for target in linuxX64 linuxArm64 mingwX64 androidNativeArm64 androidNativeArm32 androidNativeX64 androidNativeX86; do
+            for archive in libduckdb_static.a libduckdb_kmp.a libduckdb_kmp_all.a; do
+              file="duckdb-kmp/build/native/$target/$archive"
+              if [ ! -f "$file" ]; then
+                echo "FAIL: no $archive for $target"
+                exit 1
+              fi
+            done
+            echo "OK: $target $(du -h "duckdb-kmp/build/native/$target/libduckdb_static.a" | cut -f1)"
+          done
+
+      - name: Verify Maven Local artifacts and signatures
+        run: |
+          set -euo pipefail
+          REPO="$HOME/.m2/repository/cn/enaium/duckdb"
+          for artifact in \
+            duckdb-kmp-android \
+            duckdb-kmp-linuxx64 duckdb-kmp-linuxarm64 duckdb-kmp-mingwx64 \
+            duckdb-kmp-androidnativearm64 duckdb-kmp-androidnativearm32 \
+            duckdb-kmp-androidnativex64 duckdb-kmp-androidnativex86 \
+            duckdb-kmp-jni-jvm-linux-x86_64 duckdb-kmp-jni-jvm-linux-aarch64; do
+            if [ ! -d "$REPO/$artifact" ]; then
+              echo "FAIL: missing Maven Local artifact $artifact"
+              exit 1
+            fi
+          done
+          AAR=$(find "$REPO/duckdb-kmp-android" -name '*.aar' -print -quit)
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            unzip -l "$AAR" | grep -q "jni/$abi/libduckdb_jni.so" || { echo "FAIL: $abi missing from AAR"; exit 1; }
+          done
+          for classifier in linux-x86_64 linux-aarch64; do
+            JNI_JAR=$(find "$REPO/duckdb-kmp-jni-jvm-$classifier" -name '*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' -print -quit)
+            unzip -l "$JNI_JAR" | grep -q "cn/enaium/duckdb/native/$classifier/libduckdb_jni.so" || {
+              echo "FAIL: libduckdb_jni.so missing from $classifier JNI jar"; exit 1;
+            }
+          done
+          missing=0
+          while IFS= read -r file; do
+            if [ ! -f "$file.asc" ]; then
+              echo "FAIL: missing signature $file.asc"
+              missing=1
+            elif ! grep -q "BEGIN PGP SIGNATURE" "$file.asc"; then
+              echo "FAIL: invalid signature file $file.asc"
+              missing=1
+            fi
+          done < <(find "$REPO" -type f ! -name '*.asc' ! -name 'maven-metadata*')
+          test "$missing" -eq 0
+          if command -v gpg >/dev/null 2>&1; then
+            gpg --batch --import "$RUNNER_TEMP/signing-key.gpg" >/dev/null 2>&1 || true
+            sample=$(find "$REPO" -name '*.pom.asc' -print -quit)
+            gpg --batch --verify "$sample" "${sample%.asc}"
+          fi
+          echo "OK: signed Maven Local artifacts verified"
+
+  test-windows:
+    name: Test Windows x64
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Check out DuckDB submodule
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --recursive --depth 1
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Install CMake
+        shell: pwsh
+        run: |
+          choco install cmake -y --no-progress
+          # cmake.exe may not be on PATH for the Gradle daemon.
+          echo "C:\Program Files\CMake\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install MinGW
+        shell: pwsh
+        run: |
+          choco install mingw -y --no-progress
+          echo "C:\ProgramData\chocolatey\lib\mingw\tools\install\bin" |
+            Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Decode signing key
+        shell: pwsh
+        run: |
+          $keyPath = "${env:RUNNER_TEMP}\signing-key.gpg"
+          [IO.File]::WriteAllBytes(
+            $keyPath,
+            [Convert]::FromBase64String("${{ secrets.SIGNING_KEY }}")
+          )
+          Get-Item $keyPath | Select-Object Length
+
+      - name: Run JVM tests
+        run: ./gradlew --no-daemon --stacktrace :duckdb-kmp:jvmTest
+
+      - name: Publish the Windows JNI artifact to Maven Local
+        shell: pwsh
+        run: |
+          ./gradlew --no-daemon --stacktrace `
+            "-Psigning.keyId=${{ secrets.SIGNING_KEY_ID }}" `
+            "-Psigning.secretKeyRingFile=${env:RUNNER_TEMP}\signing-key.gpg" `
+            "-Psigning.password=${{ secrets.SIGNING_PASSWORD }}" `
+            :jni-jvm-windows-x86_64:publishToMavenLocal
+
+      - name: Verify Maven Local artifacts and signatures
+        shell: pwsh
+        run: |
+          $repo = "$env:USERPROFILE\.m2\repository\cn\enaium\duckdb"
+          $artifact = "$repo\duckdb-kmp-jni-jvm-windows-x86_64"
+          if (!(Test-Path $artifact)) { throw "missing Maven Local artifact" }
+          $jar = Get-ChildItem $artifact -Filter *.jar |
+            Where-Object { $_.Name -notmatch '-(sources|javadoc)\.jar$' } |
+            Select-Object -First 1
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead($jar.FullName)
+          try {
+            if (-not ($zip.Entries | Where-Object { $_.FullName -match 'duckdb_jni\.dll$' })) {
+              throw "duckdb_jni.dll missing from JNI jar"
+            }
+          } finally { $zip.Dispose() }
+          $missing = Get-ChildItem $repo -Recurse -File |
+            Where-Object { $_.Name -notmatch '\.asc$' -and $_.Name -notmatch '^maven-metadata' } |
+            Where-Object { -not (Test-Path ("$($_.FullName).asc")) }
+          if ($missing) {
+            $missing | ForEach-Object { Write-Host "FAIL: missing signature $($_.FullName).asc" }
+            throw "missing signatures"
+          }
+          Write-Host "OK: signed Maven Local artifacts verified"

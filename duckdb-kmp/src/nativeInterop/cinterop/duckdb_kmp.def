@@ -1,0 +1,18 @@
+package = duckdb_kmp
+headers = duckdb_kmp.h
+compilerOpts = -std=c11
+
+# DuckDB is a C++ library, so the final Kotlin/Native link needs the platform
+# C++ runtime plus the system libraries DuckDB references.
+linkerOpts.osx = -lc++
+linkerOpts.ios = -lc++
+linkerOpts.tvos = -lc++
+linkerOpts.watchos = -lc++
+# libstdc++ and libgcc are embedded into the linux klibs by the Gradle build
+# (matching the compiler that produced DuckDB); Kotlin/Native invokes ld.lld
+# directly for Linux targets, so linker options here are raw linker flags.
+linkerOpts.linux = -lm -ldl -lpthread -lrt
+# rstrtmgr's import library is merged into the klib archive (Kotlin/Native's
+# MinGW sysroot does not ship it).
+linkerOpts.mingw = -lws2_32 -lm -Wl,--allow-multiple-definition
+linkerOpts.android = -lm -ldl -Wl,--allow-multiple-definition
