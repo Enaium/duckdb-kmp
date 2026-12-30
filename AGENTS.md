@@ -82,8 +82,10 @@ DuckDB is built as a static library plus its statically linked extensions:
     plus `libduckdb_linux_shims.a` (compiled from `jni/linux_compat.c`),
     because Kotlin/Native's Linux sysroot ships GCC 8's libstdc++ and glibc
     2.19/2.25; the shims provide `getentropy`, `arc4random`,
-    `arc4random_buf`, `__libc_single_threaded`, and `explicit_bzero` for the
-    newer runtime. On macOS both Linux targets are cross-compiled with GNU
+    `arc4random_buf`, `__libc_single_threaded`, `explicit_bzero`,
+    `__explicit_bzero_chk`, the glibc 2.38+ C23 `__isoc23_*` `strto*`/`scanf`
+    aliases, and `pthread_cond_clockwait` for the newer runtime. On macOS both
+    Linux targets are cross-compiled with GNU
     Linux cross toolchains (`x86_64-linux-gnu-g++` / `aarch64-linux-gnu-g++`
     from Homebrew `messense/macos-cross-toolchains`); `linuxArm64` also
     cross-compiles on Linux x64 with `aarch64-linux-gnu-g++`. Linux linker

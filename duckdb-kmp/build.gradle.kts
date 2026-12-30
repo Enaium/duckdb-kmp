@@ -674,8 +674,8 @@ fun registerNativeBuildTasks(
                 val objectFile = File(outputDir, "linux_compat.o")
                 runTool(
                     listOf(
-                        runtime.cc, "-O2", "-fPIC", "-c", compatSource.absolutePath,
-                        "-o", objectFile.absolutePath,
+                        runtime.cc, "-O2", "-fPIC", "-fno-builtin", "-c",
+                        compatSource.absolutePath, "-o", objectFile.absolutePath,
                     ),
                     "compiling linux_compat.c for $targetName",
                 )

@@ -31,6 +31,8 @@
  *   ar rcs libduckdb_linux_shims.a linux_compat.o
  */
 
+#include <stdarg.h>
+
 typedef unsigned long size_t;
 typedef unsigned int uint32_t;
 
@@ -88,4 +90,130 @@ void explicit_bzero(void *buffer, size_t length) {
   while (length--) {
     *bytes++ = 0;
   }
+}
+
+/* glibc 2.25+ fortified explicit_bzero, emitted by newer headers. */
+void __explicit_bzero_chk(void *buffer, size_t length, size_t buffer_length) {
+  (void)buffer_length;
+  explicit_bzero(buffer, length);
+}
+
+/* glibc 2.38+ C23 strtol family. Modern headers redirect strtol calls to
+ * these symbols when building C++ code with C23 semantics. */
+long strtol(const char *nptr, char **endptr, int base);
+unsigned long strtoul(const char *nptr, char **endptr, int base);
+long long strtoll(const char *nptr, char **endptr, int base);
+unsigned long long strtoull(const char *nptr, char **endptr, int base);
+long strtoimax(const char *nptr, char **endptr, int base);
+unsigned long strtoumax(const char *nptr, char **endptr, int base);
+
+long __isoc23_strtol(const char *nptr, char **endptr, int base) {
+  return strtol(nptr, endptr, base);
+}
+
+unsigned long __isoc23_strtoul(const char *nptr, char **endptr, int base) {
+  return strtoul(nptr, endptr, base);
+}
+
+long long __isoc23_strtoll(const char *nptr, char **endptr, int base) {
+  return strtoll(nptr, endptr, base);
+}
+
+unsigned long long __isoc23_strtoull(const char *nptr, char **endptr, int base) {
+  return strtoull(nptr, endptr, base);
+}
+
+long __isoc23_strtoimax(const char *nptr, char **endptr, int base) {
+  return strtoimax(nptr, endptr, base);
+}
+
+unsigned long __isoc23_strtoumax(const char *nptr, char **endptr, int base) {
+  return strtoumax(nptr, endptr, base);
+}
+
+/* glibc 2.38+ C23 scanf family. */
+int vsscanf(const char *str, const char *format, va_list args);
+int vfscanf(void *stream, const char *format, va_list args);
+extern void *stdin;
+
+int __isoc23_vsscanf(const char *str, const char *format, va_list args) {
+  return vsscanf(str, format, args);
+}
+
+int __isoc23_vfscanf(void *stream, const char *format, va_list args) {
+  return vfscanf(stream, format, args);
+}
+
+int __isoc23_vscanf(const char *format, va_list args) {
+  return vfscanf(stdin, format, args);
+}
+
+int __isoc23_sscanf(const char *str, const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  int result = vsscanf(str, format, args);
+  va_end(args);
+  return result;
+}
+
+int __isoc23_fscanf(void *stream, const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  int result = vfscanf(stream, format, args);
+  va_end(args);
+  return result;
+}
+
+int __isoc23_scanf(const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  int result = vfscanf(stdin, format, args);
+  va_end(args);
+  return result;
+}
+
+/* glibc 2.30+ condition variable wait against an arbitrary clock. The
+ * Kotlin/Native sysroot only has pthread_cond_timedwait (CLOCK_REALTIME),
+ * so translate CLOCK_MONOTONIC deadlines to realtime deadlines. */
+struct duckdb_kmp_timespec {
+  long tv_sec;
+  long tv_nsec;
+};
+
+int pthread_cond_timedwait(void *cond, void *mutex, const struct duckdb_kmp_timespec *abstime);
+int clock_gettime(int clock_id, struct duckdb_kmp_timespec *time);
+
+#define DUCKDB_KMP_CLOCK_REALTIME 0
+#define DUCKDB_KMP_CLOCK_MONOTONIC 1
+
+int pthread_cond_clockwait(void *cond, void *mutex, int clock_id,
+                           const struct duckdb_kmp_timespec *abstime) {
+  if (abstime == 0) {
+    return 22 /* EINVAL */;
+  }
+  if (clock_id != DUCKDB_KMP_CLOCK_MONOTONIC) {
+    return pthread_cond_timedwait(cond, mutex, abstime);
+  }
+  struct duckdb_kmp_timespec mono_now;
+  struct duckdb_kmp_timespec real_now;
+  if (clock_gettime(DUCKDB_KMP_CLOCK_MONOTONIC, &mono_now) != 0 ||
+      clock_gettime(DUCKDB_KMP_CLOCK_REALTIME, &real_now) != 0) {
+    return -1;
+  }
+  long long delta_ns =
+      (long long)(abstime->tv_sec - mono_now.tv_sec) * 1000000000LL +
+      (long long)(abstime->tv_nsec - mono_now.tv_nsec);
+  long long deadline_sec = (long long)real_now.tv_sec + delta_ns / 1000000000LL;
+  long long deadline_ns = (long long)real_now.tv_nsec + delta_ns % 1000000000LL;
+  if (deadline_ns >= 1000000000LL) {
+    deadline_sec++;
+    deadline_ns -= 1000000000LL;
+  } else if (deadline_ns < 0) {
+    deadline_sec--;
+    deadline_ns += 1000000000LL;
+  }
+  struct duckdb_kmp_timespec real_deadline;
+  real_deadline.tv_sec = (long)deadline_sec;
+  real_deadline.tv_nsec = (long)deadline_ns;
+  return pthread_cond_timedwait(cond, mutex, &real_deadline);
 }
