@@ -448,9 +448,10 @@ jobs:
           $repo = "$env:USERPROFILE\.m2\repository\cn\enaium\duckdb"
           $artifact = "$repo\duckdb-kmp-jni-jvm-windows-x86_64"
           if (!(Test-Path $artifact)) { throw "missing Maven Local artifact" }
-          $jar = Get-ChildItem $artifact -Filter *.jar |
+          $jar = Get-ChildItem $artifact -Recurse -Filter *.jar |
             Where-Object { $_.Name -notmatch '-(sources|javadoc)\.jar$' } |
             Select-Object -First 1
+          if (-not $jar) { throw "JNI jar missing from Maven Local artifact" }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $zip = [IO.Compression.ZipFile]::OpenRead($jar.FullName)
           try {
@@ -465,4 +466,10 @@ jobs:
             $missing | ForEach-Object { Write-Host "FAIL: missing signature $($_.FullName).asc" }
             throw "missing signatures"
           }
+          $gpg = (Get-Command gpg).Source
+          & $gpg --batch --import $env:SIGNING_KEY_FILE | Out-Null
+          $sample = Get-ChildItem $repo -Recurse -Filter *.pom.asc | Select-Object -First 1
+          if (-not $sample) { throw "no signed POM found" }
+          & $gpg --batch --verify $sample.FullName ($sample.FullName -replace '\.asc$', '')
+          if ($LASTEXITCODE -ne 0) { throw "signature verification failed" }
           Write-Host "OK: signed Maven Local artifacts verified"
