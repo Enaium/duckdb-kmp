@@ -79,8 +79,8 @@ jobs:
           :duckdb-kmp:publishWatchosDeviceArm64PublicationToMavenCentralRepository
           :duckdb-kmp:publishJsPublicationToMavenCentralRepository
           :duckdb-kmp:publishWasmJsPublicationToMavenCentralRepository
-          :jni-jvm-darwin-aarch64:publishToMavenCentral
-          :jni-jvm-darwin-x86_64:publishToMavenCentral
+          :jni-jvm-darwin-aarch64:publishMavenPublicationToMavenCentralRepository
+          :jni-jvm-darwin-x86_64:publishMavenPublicationToMavenCentralRepository
           --continue
         env:
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
@@ -140,8 +140,8 @@ jobs:
           :duckdb-kmp:publishAndroidNativeArm32PublicationToMavenCentralRepository
           :duckdb-kmp:publishAndroidNativeX64PublicationToMavenCentralRepository
           :duckdb-kmp:publishAndroidNativeX86PublicationToMavenCentralRepository
-          :jni-jvm-linux-x86_64:publishToMavenCentral
-          :jni-jvm-linux-aarch64:publishToMavenCentral
+          :jni-jvm-linux-x86_64:publishMavenPublicationToMavenCentralRepository
+          :jni-jvm-linux-aarch64:publishMavenPublicationToMavenCentralRepository
           --continue
         env:
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
@@ -200,7 +200,7 @@ jobs:
             "-Psigning.keyId=${{ secrets.SIGNING_KEY_ID }}" `
             "-Psigning.secretKeyRingFile=${env:RUNNER_TEMP}\signing-key.gpg" `
             "-Psigning.password=${{ secrets.SIGNING_PASSWORD }}" `
-            :jni-jvm-windows-x86_64:publishToMavenCentral
+            :jni-jvm-windows-x86_64:publishMavenPublicationToMavenCentralRepository
         env:
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
