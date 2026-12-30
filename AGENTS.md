@@ -1,7 +1,8 @@
 # AGENTS.md — project & build guide
 
-Repository facts, build system, publishing and CI for maintainers and coding
-agents. User-facing documentation lives in [README.md](README.md).
+Repository facts, target/API reference, build system, publishing and CI for
+maintainers and coding agents. The user-facing quick start lives in
+[README.md](README.md).
 
 ## Layout
 
@@ -39,11 +40,71 @@ duckdb-kmp/                the library module
 ## Versioning
 
 `<binding version>-fixed.<pinned DuckDB release>` → `1.0.0-fixed.2.0.1` in
-`build.gradle.kts`. Kotlin `2.4.21`, Gradle `9.9.4`, AGP `9.5.0`.
+`build.gradle.kts` (binding version `1.0.0`). Maven coordinates:
+`cn.enaium.duckdb:duckdb-kmp`. Kotlin `2.4.21`, Gradle `9.9.4`, AGP `9.5.0`.
 
 DuckDB is configured with `-DDUCKDB_EXPLICIT_VERSION=v2.0.1`. The submodule is
 checked out with a shallow clone, so without the explicit version DuckDB's
 CMake derives `v2.0.0-devN` from `git rev-list --count`.
+
+## Supported targets
+
+| Platform | Targets |
+|---|---|
+| JVM | `jvm` (Linux x64/arm64, macOS x64/arm64, Windows x64 via bundled JNI artifacts) |
+| Android | `android` (JVM, AAR with `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` JNI libraries), `androidNativeArm64`, `androidNativeArm32`, `androidNativeX64`, `androidNativeX86` |
+| Desktop native | `macosArm64`, `macosX64`, `linuxX64`, `linuxArm64`, `mingwX64` |
+| Apple mobile/wearable | `iosArm64`, `iosX64`, `iosSimulatorArm64`, `tvosArm64`, `tvosSimulatorArm64`, `watchosArm64`, `watchosSimulatorArm64`, `watchosDeviceArm64` |
+| Web | `js`, `wasmJs` |
+
+DuckDB is compiled from the pinned submodule for every target. Native klibs
+embed DuckDB and its statically linked extensions; the web targets embed a
+standalone WebAssembly module; the JVM/Android targets use a JNI shared library
+that links DuckDB statically.
+
+## API and value model
+
+`DuckDB.version()` returns the linked DuckDB version string (`"v2.0.1"`).
+`DuckDB.open(path, config)` accepts DuckDB startup configuration options;
+`DuckDB.configOptions()` lists them.
+
+`DuckDBConnection.query()` and `DuckDBPreparedStatement.execute()` return a
+materialized `DuckDBResult` with `columns`, `rows`, `rowsChanged` and
+`returnType` (`NOTHING`, `CHANGED_ROWS`, `QUERY_RESULT`). Prepared statements
+use 1-based parameter indices.
+
+Every cell is a `DuckDBValue`:
+
+| SQL type | `DuckDBValue` |
+|---|---|
+| `NULL` | `Null` |
+| `BOOLEAN` | `Bool` |
+| `TINYINT` … `BIGINT` | `Int8`, `Int16`, `Int32`, `Int64` |
+| `UTINYINT` … `UBIGINT` | `UInt8`, `UInt16`, `UInt32`, `UInt64` |
+| `HUGEINT`, `UHUGEINT` | `HugeInt`, `UHugeInt` (two's-complement halves; `toString()` is decimal) |
+| `FLOAT`, `DOUBLE` | `Float32`, `Float64` |
+| `DECIMAL` | `Decimal` (width, scale, unscaled halves; `toString()` is the formatted decimal) |
+| `VARCHAR` | `Text` |
+| `BLOB` | `Blob` |
+| `DATE`, `TIME`, `TIMESTAMP`, `TIMESTAMPTZ`, `TIME_NS`, `TIMESTAMP_S/MS/NS`, `TIME_TZ` | `Date` (days since epoch), `Time`/`Timestamp` (microseconds), and the corresponding typed variants |
+| `INTERVAL` | `Interval` (months, days, microseconds) |
+| `UUID` | `Uuid` (canonical string) |
+| `BIT` | `Bit` (`'0'`/`'1'` string) |
+| `BIGNUM` | `BigNum` (decimal string) |
+| `ENUM` | `Enum` (label) |
+| `LIST`, `ARRAY`, `STRUCT`, `MAP`, `UNION` | `ListValue`, `ArrayValue`, `StructValue`, `MapValue`, `UnionValue` |
+| `GEOMETRY` | `Geometry` (WKB bytes) |
+
+Scalar values can be bound to prepared statements and appended through the
+appender (`Null` through `bindNull()`/`appendNull()`, plus `appendDefault()` on
+the appender). Nested/complex values (`LIST`, `STRUCT`, `MAP`, `ARRAY`,
+`UNION`, `ENUM`, `GEOMETRY`) are decoded from query results but cannot be bound
+or appended yet. `VARIANT` results are not supported and raise
+`DuckDBException`.
+
+The bundled DuckDB statically links the default extensions
+(`core_functions`, `parquet`, `json`, `icu`); dynamic extension loading and
+`INSTALL` are disabled.
 
 ## How each platform is built
 
@@ -71,7 +132,8 @@ DuckDB is built as a static library plus its statically linked extensions:
   runtime into `libduckdb_kmp_all.a`; the cinterop klib embeds only that
   archive. Kotlin/Native passes embedded archives to the linker in filesystem
   order, while ELF/COFF linkers resolve archives left-to-right; a single
-  archive is iterated to a fixed point internally. `duckdb_kmp.def` supplies
+  archive is iterated to a fixed point internally. Consumer binaries only need
+  the system libraries declared in `duckdb_kmp.def`, which supplies
   `-lc++` on Apple targets, system libraries (`dl`, `pthread`, `rt`, `ws2_32`,
   `rstrtmgr`, `m`, Android `-lm -ldl`) and
   `-Wl,--allow-multiple-definition` on MinGW/Android so bundled runtime
@@ -135,6 +197,9 @@ DuckDB is built as a static library plus its statically linked extensions:
   `DuckDBWasmData.kt` (4096-char chunks) in `webMain`; the JS glue instantiates
   it synchronously and exposes `globalThis.__duckdbWeb*`. `jsMain` calls those
   through `external` functions, `wasmJsMain` through `@JsFun` + `Int8Array`.
+  No fetch, async init or external files are required. The standalone module
+  has no browser/host file-system backend, so use `":memory:"` (or DuckDB's
+  in-memory tables) on the web; file paths are not accessible.
 
 ## Wire protocol
 
@@ -155,6 +220,10 @@ are little-endian.
 - Config buffer: `u32 count`, then `count` × (`u32 name_len, name`, `u32 value_len, value`).
 
 ## Toolchains
+
+Requirements: JDK 21, CMake, Git and a C/C++17 toolchain. The Android SDK/NDK
+is resolved from `ANDROID_HOME`/`ANDROID_SDK_ROOT`, `local.properties`
+(`sdk.dir`), or `~/Library/Android/sdk`, `~/Android/Sdk`, `~/Android/sdk`.
 
 | Target | Built on | Requirement |
 |---|---|---|
@@ -198,7 +267,7 @@ the CMake build directory. Keep build directories inside the real project tree
 ./gradlew :duckdb-kmp:jsNodeTest :duckdb-kmp:wasmJsNodeTest
 ./gradlew :duckdb-kmp:linkDebugTestLinuxArm64 :duckdb-kmp:linkDebugTestMingwX64
 ./gradlew :duckdb-kmp:linkDebugTestLinuxX64   # cross-linked on macOS; run on Linux
-./gradlew :duckdb-kmp:compileKotlinIosArm64 :duckdb-kmp:compileKotlinWatchosArm64
+./gradlew :duckdb-kmp:compileKotlinMacosX64 :duckdb-kmp:compileKotlinIosArm64 :duckdb-kmp:compileKotlinWatchosArm64
 ./gradlew :duckdb-kmp:buildAndroidJniLibs
 ./gradlew :jni-jvm-darwin-aarch64:buildJniLibrary
 ./gradlew :jni-jvm-linux-x86_64:buildJniLibrary :jni-jvm-windows-x86_64:buildJniLibrary
@@ -216,8 +285,9 @@ Maven artifacts: `duckdb-kmp` metadata, `duckdb-kmp-jvm`, all native klibs
 Android AAR (`duckdb-kmp-android`), `duckdb-kmp-js`, `duckdb-kmp-wasm-js`, and
 five `duckdb-kmp-jni-jvm-*` artifacts.
 
-Signing runs only when `signing.keyId` or `signing.secretKeyRingFile` is
-present (`hasSigningKey` in the root build). Standard Gradle properties:
+Signing runs when `signing.keyId` is non-blank and either
+`signing.secretKeyRingFile` or `signing.key` is present (`hasSigningKey` in
+the root build). Standard Gradle properties:
 `signing.keyId`, `signing.secretKeyRingFile`, `signing.password`; Maven Central
 credentials via `mavenCentralUsername` / `mavenCentralPassword` or
 `ORG_GRADLE_PROJECT_*` env vars.
@@ -231,6 +301,13 @@ credentials via `mavenCentralUsername` / `mavenCentralPassword` or
 ./gradlew :duckdb-kmp:publishToMavenLocal
 ./gradlew :jni-jvm-darwin-aarch64:publishToMavenLocal
 ```
+
+On macOS with the Linux/MinGW cross toolchains, the Android NDK and Emscripten
+installed, one local publication run covers metadata/JVM, all Apple targets,
+Linux/MinGW klibs, the Android AAR and all four Android Native klibs,
+js/wasmJs, and all five JNI artifacts (including cross-compiled Linux and
+Windows JNI). Targets whose toolchain is unavailable fail their publication
+task clearly instead of publishing an incomplete artifact.
 
 ## CI
 
@@ -295,7 +372,7 @@ then configure `url.https://github.com/.insteadOf` before
   (`clock_time_get`/`random_get` implemented, filesystem calls return 0).
   `generateWebWasmData` must be an input dependency of every task reading
   `webMain`.
- - Gradle configure tasks declare their CMake arguments as `inputs.property`
+- Gradle configure tasks declare their CMake arguments as `inputs.property`
   so changing flags (e.g. capabilities/extensions) reconfigures the build.
 - Native build tasks also declare the configure output (`CMakeCache.txt` or
   `build.ninja`) as an input; without it Gradle marks the build task
