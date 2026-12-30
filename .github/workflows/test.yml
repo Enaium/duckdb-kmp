@@ -57,11 +57,30 @@ jobs:
             brew install x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
           fi
 
-      - name: Decode signing key
+      - name: Prepare signing key
         run: |
-          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
-          ls -la "$RUNNER_TEMP/signing-key.gpg"
-          head -c 16 "$RUNNER_TEMP/signing-key.gpg" | od -c | head -2
+          set -euo pipefail
+          keyFile="$RUNNER_TEMP/signing-key.gpg"
+          if [ -n "${{ secrets.SIGNING_KEY }}" ]; then
+            echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$keyFile"
+            keyId="${{ secrets.SIGNING_KEY_ID }}"
+            password="${{ secrets.SIGNING_PASSWORD }}"
+          else
+            if ! command -v gpg >/dev/null 2>&1; then
+              if command -v brew >/dev/null 2>&1; then brew install gnupg; else sudo apt-get install -y gnupg; fi
+            fi
+            password="duckdb-kmp-ci"
+            gpg --batch --pinentry-mode loopback --passphrase "$password" \
+              --quick-gen-key "DuckDB KMP CI <ci@example.invalid>" rsa2048 sign never
+            keyId=$(gpg --list-secret-keys --with-colons | awk -F: '$1=="sec"{print substr($5, length($5)-7); exit}')
+            gpg --batch --pinentry-mode loopback --passphrase "$password" \
+              --export-secret-keys "$keyId" > "$keyFile"
+          fi
+          echo "SIGNING_KEY_FILE=$keyFile" >> "$GITHUB_ENV"
+          echo "SIGNING_KEY_ID=$keyId" >> "$GITHUB_ENV"
+          echo "SIGNING_PASSWORD=$password" >> "$GITHUB_ENV"
+          ls -la "$keyFile"
+          head -c 16 "$keyFile" | od -c | head -2
 
       - name: Run JVM, native and web tests
         run: >
@@ -87,9 +106,9 @@ jobs:
       - name: Publish macOS, Apple, web, cross Linux/MinGW and JNI artifacts to Maven Local
         run: >
           ./gradlew --no-daemon --stacktrace
-          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
-          -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
-          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          -Psigning.keyId="$SIGNING_KEY_ID"
+          -Psigning.secretKeyRingFile="$SIGNING_KEY_FILE"
+          -Psigning.password="$SIGNING_PASSWORD"
           :duckdb-kmp:publishKotlinMultiplatformPublicationToMavenLocal
           :duckdb-kmp:publishJvmPublicationToMavenLocal
           :duckdb-kmp:publishMacosArm64PublicationToMavenLocal
@@ -208,11 +227,28 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platforms;android-37.0" "platforms;android-37.1" "ndk;27.0.12077973" >/dev/null
 
-      - name: Decode signing key
+      - name: Prepare signing key
         run: |
-          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
-          ls -la "$RUNNER_TEMP/signing-key.gpg"
-          head -c 16 "$RUNNER_TEMP/signing-key.gpg" | od -c | head -2
+          set -euo pipefail
+          keyFile="$RUNNER_TEMP/signing-key.gpg"
+          if [ -n "${{ secrets.SIGNING_KEY }}" ]; then
+            echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$keyFile"
+            keyId="${{ secrets.SIGNING_KEY_ID }}"
+            password="${{ secrets.SIGNING_PASSWORD }}"
+          else
+            command -v gpg >/dev/null 2>&1 || sudo apt-get install -y gnupg
+            password="duckdb-kmp-ci"
+            gpg --batch --pinentry-mode loopback --passphrase "$password" \
+              --quick-gen-key "DuckDB KMP CI <ci@example.invalid>" rsa2048 sign never
+            keyId=$(gpg --list-secret-keys --with-colons | awk -F: '$1=="sec"{print substr($5, length($5)-7); exit}')
+            gpg --batch --pinentry-mode loopback --passphrase "$password" \
+              --export-secret-keys "$keyId" > "$keyFile"
+          fi
+          echo "SIGNING_KEY_FILE=$keyFile" >> "$GITHUB_ENV"
+          echo "SIGNING_KEY_ID=$keyId" >> "$GITHUB_ENV"
+          echo "SIGNING_PASSWORD=$password" >> "$GITHUB_ENV"
+          ls -la "$keyFile"
+          head -c 16 "$keyFile" | od -c | head -2
 
       - name: Run JVM, Linux, cross-target and Android native tests
         run: >
@@ -230,9 +266,9 @@ jobs:
       - name: Publish Android, Linux, MinGW, AndroidNative and linux JNI artifacts to Maven Local
         run: >
           ./gradlew --no-daemon --stacktrace
-          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
-          -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
-          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          -Psigning.keyId="$SIGNING_KEY_ID"
+          -Psigning.secretKeyRingFile="$SIGNING_KEY_FILE"
+          -Psigning.password="$SIGNING_PASSWORD"
           :duckdb-kmp:publishAndroidPublicationToMavenLocal
           :duckdb-kmp:publishLinuxX64PublicationToMavenLocal
           :duckdb-kmp:publishLinuxArm64PublicationToMavenLocal
@@ -344,14 +380,54 @@ jobs:
           echo "C:\ProgramData\chocolatey\lib\mingw\tools\install\bin" |
             Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Decode signing key
+      - name: Install GnuPG
         shell: pwsh
         run: |
-          $keyPath = "${env:RUNNER_TEMP}\signing-key.gpg"
-          [IO.File]::WriteAllBytes(
-            $keyPath,
-            [Convert]::FromBase64String("${{ secrets.SIGNING_KEY }}")
+          $candidates = @(
+            "$env:ProgramFiles\Git\usr\bin\gpg.exe",
+            "${env:ProgramFiles(x86)}\GnuPG\bin\gpg.exe",
+            "$env:ProgramFiles\GnuPG\bin\gpg.exe"
           )
+          $gpg = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $gpg) {
+            choco install gpg4win -y --no-progress
+            $gpg = @(
+              "${env:ProgramFiles(x86)}\GnuPG\bin\gpg.exe",
+              "$env:ProgramFiles\GnuPG\bin\gpg.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $gpg) { throw "gpg.exe not found" }
+          (Split-Path $gpg) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Prepare signing key
+        shell: pwsh
+        run: |
+          $keyPath = Join-Path $env:RUNNER_TEMP "signing-key.gpg"
+          $secret = "${{ secrets.SIGNING_KEY }}".Trim()
+          if ($secret.Length -gt 0) {
+            [IO.File]::WriteAllBytes($keyPath, [Convert]::FromBase64String($secret))
+            $keyId = "${{ secrets.SIGNING_KEY_ID }}"
+            $password = "${{ secrets.SIGNING_PASSWORD }}"
+          } else {
+            $password = "duckdb-kmp-ci"
+            $gpg = (Get-Command gpg).Source
+            & $gpg --batch --pinentry-mode loopback --passphrase $password `
+              --quick-gen-key "DuckDB KMP CI <ci@example.invalid>" rsa2048 sign never
+            if ($LASTEXITCODE -ne 0) { throw "gpg key generation failed" }
+            $sec = & $gpg --list-secret-keys --with-colons |
+              Select-String '^sec:' | Select-Object -First 1
+            if (-not $sec) { throw "secret key not found" }
+            $keyId = ($sec.ToString() -split ':')[4]
+            $keyId = $keyId.Substring($keyId.Length - 8)
+            $proc = Start-Process -FilePath $gpg -NoNewWindow -Wait -PassThru `
+              -RedirectStandardOutput $keyPath `
+              -ArgumentList @('--batch', '--pinentry-mode', 'loopback', '--passphrase', $password,
+                '--export-secret-keys', $keyId)
+            if ($proc.ExitCode -ne 0) { throw "gpg export failed" }
+          }
+          "SIGNING_KEY_FILE=$keyPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SIGNING_KEY_ID=$keyId" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SIGNING_PASSWORD=$password" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Get-Item $keyPath | Select-Object Length
 
       - name: Run JVM tests
@@ -361,9 +437,9 @@ jobs:
         shell: pwsh
         run: |
           ./gradlew --no-daemon --stacktrace `
-            "-Psigning.keyId=${{ secrets.SIGNING_KEY_ID }}" `
-            "-Psigning.secretKeyRingFile=${env:RUNNER_TEMP}\signing-key.gpg" `
-            "-Psigning.password=${{ secrets.SIGNING_PASSWORD }}" `
+            "-Psigning.keyId=$env:SIGNING_KEY_ID" `
+            "-Psigning.secretKeyRingFile=$env:SIGNING_KEY_FILE" `
+            "-Psigning.password=$env:SIGNING_PASSWORD" `
             :jni-jvm-windows-x86_64:publishToMavenLocal
 
       - name: Verify Maven Local artifacts and signatures

@@ -72,8 +72,11 @@ fun androidNdkDir(): File? {
     return ndkParent.listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }
 }
 
-val hasSigningKey = providers.gradleProperty("signing.keyId").isPresent ||
-    providers.gradleProperty("signing.secretKeyRingFile").isPresent
+val hasSigningKey = providers.gradleProperty("signing.keyId").orNull?.isNotBlank() == true &&
+    (
+        providers.gradleProperty("signing.secretKeyRingFile").orNull?.isNotBlank() == true ||
+            providers.gradleProperty("signing.key").orNull?.isNotBlank() == true
+        )
 
 allprojects {
     group = "cn.enaium.duckdb"

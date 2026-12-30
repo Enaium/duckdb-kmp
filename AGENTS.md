@@ -238,7 +238,8 @@ then configure `url.https://github.com/.insteadOf` before
 
 - `.github/workflows/test.yml` — runs tests per host, publishes signed
   artifacts to the local Maven repository and verifies artifacts plus `.asc`
-  signatures.
+  signatures. If the signing secrets are absent it generates an ephemeral GPG
+  key on the runner, so the workflow is self-contained.
   - `test-macos`: JVM + `macosArm64` + JS/Wasm tests, compiles all Apple
     targets, publishes metadata/JVM/Apple/web + darwin JNI artifacts, and
     cross-compiles/publishes Linux/MinGW klibs and Linux/Windows JNI artifacts.
@@ -249,12 +250,20 @@ then configure `url.https://github.com/.insteadOf` before
   - `test-windows`: JVM tests, publishes and verifies the Windows JNI artifact.
 - `.github/workflows/publish.yml` — publishes the same split across
   `macos-latest`, `ubuntu-latest` and `windows-latest` to Maven Central.
-- Secrets: `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_PASSWORD`,
-  `SIGNING_KEY` (base64 keyring), `SIGNING_KEY_ID`, `SIGNING_PASSWORD`.
+- Secrets: `publish.yml` requires `MAVEN_CENTRAL_USERNAME`,
+  `MAVEN_CENTRAL_PASSWORD`, `SIGNING_KEY` (base64 keyring), `SIGNING_KEY_ID`,
+  `SIGNING_PASSWORD`; `test.yml` optionally uses the signing secrets and falls
+  back to an ephemeral key.
 
 ## Invariants & gotchas
 
 - The `duckdb` submodule is built unmodified; no local patches.
+- Android Native targets are only marked buildable when the NDK toolchain
+  `build/cmake/android.toolchain.cmake` and that ABI's `libc++_static.a`,
+  `libc++abi.a` and compiler-rt builtins exist. A host with a different or
+  incomplete NDK therefore skips Android Native tasks instead of failing Gradle
+  configuration for JVM/JNI tasks; publishing those targets still fails with a
+  clear guard message.
 - `ENABLE_EXTENSION_LOAD=OFF` + `DUCKDB_CAPABILITIES=none`: `INSTALL`/`LOAD` of
   external extensions is unavailable, but `core_functions`, `parquet`, `json`,
   `icu` are statically linked and registered on first `open`. Changing this set
