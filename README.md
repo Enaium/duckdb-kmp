@@ -14,9 +14,19 @@ dependencies {
 }
 ```
 
-Gradle's Kotlin Multiplatform resolution picks the matching platform artifact.
-The JVM variant brings the per-OS/architecture JNI runtime artifacts
-automatically.
+ Gradle's Kotlin Multiplatform resolution picks the matching platform artifact.
+ The JVM variant brings the per-OS/architecture JNI runtime artifacts
+ automatically.
+
+### Web (npm)
+
+The standalone WebAssembly module and JS glue are also published as
+`@enaium/duckdb-kmp`:
+
+```js
+import { initDuckDBKmp } from '@enaium/duckdb-kmp'
+await initDuckDBKmp()
+```
 
 ## Usage
 

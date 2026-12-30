@@ -1188,6 +1188,72 @@ tasks.matching {
     dependsOn(generateWebWasmData)
 }
 
+// ==================== Web: npm package ====================
+// The standalone wasm module and JS glue ship as the @enaium/duckdb-kmp
+// npm package for web apps and Node consumers.
+
+val npmPackageVersion: String by lazy { rootProject.version.toString() }
+val wasmNpmDir = layout.buildDirectory.dir("npm").get().asFile
+val wasmGlue = project.file("wasm/duckdb_kmp_glue.js")
+
+tasks.register("assembleWebNpm") {
+    group = "build"
+    description = "Stages the @enaium/duckdb-kmp npm package in build/npm."
+    dependsOn(buildWebWasm)
+    inputs.file(wasmGlue)
+    inputs.property("npmPackageVersion", npmPackageVersion)
+    inputs.file(wasmOutput)
+    outputs.dir(wasmNpmDir)
+    doLast {
+        wasmNpmDir.deleteRecursively()
+        wasmNpmDir.mkdirs()
+        wasmGlue.copyTo(wasmNpmDir.resolve("duckdb_kmp_glue.js"), overwrite = true)
+        wasmOutput.get().asFile.copyTo(wasmNpmDir.resolve("duckdb_wasm.wasm"), overwrite = true)
+        wasmNpmDir.resolve("package.json").writeText(
+            """
+            {
+              "name": "@enaium/duckdb-kmp",
+              "version": "$npmPackageVersion",
+              "description": "Standalone WebAssembly DuckDB 2.0.1 module and JS glue for the duckdb-kmp js and wasmJs targets",
+              "license": "MIT",
+              "type": "module",
+              "exports": {
+                ".": "./duckdb_kmp_glue.js",
+                "./duckdb_wasm.wasm": "./duckdb_wasm.wasm",
+                "./package.json": "./package.json"
+              },
+              "files": ["duckdb_kmp_glue.js", "duckdb_wasm.wasm"],
+              "homepage": "https://github.com/Enaium/duckdb-kmp",
+              "repository": {
+                "type": "git",
+                "url": "git+https://github.com/Enaium/duckdb-kmp.git"
+              }
+            }
+            """.trimIndent() + "\n",
+        )
+    }
+}
+
+tasks.register<Exec>("publishWebNpm") {
+    group = "publishing"
+    description = "Publishes @enaium/duckdb-kmp to npm (token: npm.publish.key)."
+    dependsOn("assembleWebNpm")
+    workingDir = wasmNpmDir
+    val npmKey = providers.gradleProperty("npm.publish.key")
+    doFirst {
+        val key = npmKey.orNull?.takeIf { it.isNotBlank() }
+            ?: throw GradleException(
+                "npm.publish.key is not set: add it to ~/.gradle/gradle.properties " +
+                    "or pass -Pnpm.publish.key=<token>",
+            )
+        environment("NODE_AUTH_TOKEN", key)
+        wasmNpmDir.resolve(".npmrc").writeText(
+            "//registry.npmjs.org/:_authToken=\${NODE_AUTH_TOKEN}\n",
+        )
+    }
+    commandLine("npm", "publish", "--access", "public", "--tag", "latest")
+}
+
 // ==================== Android JNI shared libraries ====================
 val androidJniAbis = listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
 val androidJniLibsDir = layout.buildDirectory.dir("jniLibs").get().asFile

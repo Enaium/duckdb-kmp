@@ -31,6 +31,7 @@ duckdb-kmp/                the library module
   src/jsMain               Kotlin/JS raw bridge
   src/wasmJsMain           Kotlin/Wasm @JsFun bridge
   src/commonTest           shared tests (run on JVM, native, JS and Wasm)
+  wasm/                    npm JS glue (standalone wasm runtime init)
 .github/workflows/         test.yml (local Maven + signing), publish.yml (Maven Central)
 ```
 
@@ -197,9 +198,13 @@ DuckDB is built as a static library plus its statically linked extensions:
   `DuckDBWasmData.kt` (4096-char chunks) in `webMain`; the JS glue instantiates
   it synchronously and exposes `globalThis.__duckdbWeb*`. `jsMain` calls those
   through `external` functions, `wasmJsMain` through `@JsFun` + `Int8Array`.
-  No fetch, async init or external files are required. The standalone module
-  has no browser/host file-system backend, so use `":memory:"` (or DuckDB's
-  in-memory tables) on the web; file paths are not accessible.
+   No fetch, async init or external files are required. The standalone module
+   has no browser/host file-system backend, so use `":memory:"` (or DuckDB's
+   in-memory tables) on the web; file paths are not accessible.
+   `assembleWebNpm` stages the standalone wasm module and
+   `wasm/duckdb_kmp_glue.js` in `build/npm` as the `@enaium/duckdb-kmp` npm
+   package; `initDuckDBKmp()` loads the packaged wasm (Node `fs` or browser
+   `fetch`) and installs the same `globalThis.__duckdbWeb*` bridge.
 
 ## Wire protocol
 
@@ -265,6 +270,7 @@ the CMake build directory. Keep build directories inside the real project tree
 ./gradlew :duckdb-kmp:macosArm64Test          # macOS host
 ./gradlew :duckdb-kmp:linuxX64Test            # Linux host
 ./gradlew :duckdb-kmp:jsNodeTest :duckdb-kmp:wasmJsNodeTest
+./gradlew :duckdb-kmp:assembleWebNpm          # stages @enaium/duckdb-kmp in build/npm
 ./gradlew :duckdb-kmp:linkDebugTestLinuxArm64 :duckdb-kmp:linkDebugTestMingwX64
 ./gradlew :duckdb-kmp:linkDebugTestLinuxX64   # cross-linked on macOS; run on Linux
 ./gradlew :duckdb-kmp:compileKotlinMacosX64 :duckdb-kmp:compileKotlinIosArm64 :duckdb-kmp:compileKotlinWatchosArm64
@@ -282,8 +288,9 @@ closed-handle behavior.
 
 Maven artifacts: `duckdb-kmp` metadata, `duckdb-kmp-jvm`, all native klibs
 (`macos*`, `ios*`, `tvos*`, `watchos*`, `linux*`, `mingw*`, `androidNative*`),
-Android AAR (`duckdb-kmp-android`), `duckdb-kmp-js`, `duckdb-kmp-wasm-js`, and
-five `duckdb-kmp-jni-jvm-*` artifacts.
+ Android AAR (`duckdb-kmp-android`), `duckdb-kmp-js`, `duckdb-kmp-wasm-js`, and
+ five `duckdb-kmp-jni-jvm-*` artifacts. The npm package `@enaium/duckdb-kmp`
+ contains the standalone `duckdb_wasm.wasm` module and `duckdb_kmp_glue.js`.
 
 Signing runs when `signing.keyId` is non-blank and either
 `signing.secretKeyRingFile` or `signing.key` is present (`hasSigningKey` in
@@ -308,6 +315,19 @@ Linux/MinGW klibs, the Android AAR and all four Android Native klibs,
 js/wasmJs, and all five JNI artifacts (including cross-compiled Linux and
 Windows JNI). Targets whose toolchain is unavailable fail their publication
 task clearly instead of publishing an incomplete artifact.
+
+The npm package is published separately from Maven:
+
+```bash
+./gradlew :duckdb-kmp:assembleWebNpm
+./gradlew :duckdb-kmp:publishWebNpm -Pnpm.publish.key=<token>
+```
+
+`publishWebNpm` reads `npm.publish.key` from `~/.gradle/gradle.properties` when
+`-P` is omitted, exposes it to npm as `NODE_AUTH_TOKEN`, writes a temporary
+`.npmrc` in `build/npm` (never included in the package), and runs
+`npm publish --access public --tag latest`. The npm version is the Gradle
+project version.
 
 ## CI
 
