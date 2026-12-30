@@ -97,9 +97,10 @@ DuckDB is built as a static library plus its statically linked extensions:
     `libc++_static.a`, `libc++abi.a` and
     `libclang_rt.builtins-<arch>-android.a`, and DuckDB arm64 is compiled with
     `-mno-outline-atomics`. `merge_archives.py` uses the NDK's `llvm-ar`.
-  - **MinGW**: stages the cross compiler's `libstdc++.a`, `librstrtmgr.a`
-    (Kotlin/Native's sysroot lacks the Restart Manager import library) and
-    `libmingwex.a`, plus the optional `libucrt.a` when the toolchain is
+  - **MinGW**: stages the cross compiler's `libstdc++.a`, `libgcc.a` /
+    `libgcc_eh.a` (win32-threading GCC builds place `__gthr_win32_*` there),
+    `librstrtmgr.a` (Kotlin/Native's sysroot lacks the Restart Manager import
+    library) and `libmingwex.a`, plus the optional `libucrt.a` when the toolchain is
     UCRT-flavoured, and `libduckdb_mingw_shims.a` (from `jni/mingw_compat.c`,
     which forwards `pthread_cond_timedwait64` to the sysroot's
     `pthread_cond_timedwait`; x86_64 `time_t`/pthread layouts are identical).

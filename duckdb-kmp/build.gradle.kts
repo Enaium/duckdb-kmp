@@ -267,6 +267,8 @@ data class MingwRuntime(
     val cc: String,
     val ar: String,
     val libstdcxx: File,
+    val libgcc: File,
+    val libgccEh: File?,
     val rstrtmgr: File,
     val mingwex: File,
     val ucrt: File?,
@@ -279,12 +281,16 @@ fun resolveMingwRuntime(): MingwRuntime? {
     val cc = findExecutable(prefix + "gcc") ?: return null
     val ar = findExecutable(prefix + "ar") ?: findExecutable("ar") ?: return null
     val libstdcxx = compilerProvidedFile(cxx, "libstdc++.a") ?: return null
+    // Thread-model-specific libgcc archives (win32-threading MinGW builds place
+    // __gthr_win32_* in libgcc.a/libgcc_eh.a, posix builds in libwinpthread).
+    val libgcc = compilerProvidedFile(cxx, "libgcc.a") ?: return null
+    val libgccEh = compilerProvidedFile(cxx, "libgcc_eh.a")
     val rstrtmgr = compilerProvidedFile(cc, "librstrtmgr.a") ?: return null
     val mingwex = compilerProvidedFile(cc, "libmingwex.a") ?: return null
     // Present in UCRT-flavoured MinGW distributions; MSVCRT-only toolchains
     // do not need it and may not ship it.
     val ucrt = compilerProvidedFile(cc, "libucrt.a")
-    return MingwRuntime(cc, ar, libstdcxx, rstrtmgr, mingwex, ucrt)
+    return MingwRuntime(cc, ar, libstdcxx, libgcc, libgccEh, rstrtmgr, mingwex, ucrt)
 }
 
 val mingwRuntime: MingwRuntime? by lazy {
@@ -597,19 +603,30 @@ fun registerNativeBuildTasks(
             group = "build"
             description = "Stages the MinGW runtime and compatibility libraries for $targetName."
             val stagedCxx = File(outputDir, "libduckdb_mingw_cxx.a")
+            val stagedGcc = File(outputDir, "libduckdb_mingw_gcc.a")
+            val stagedGccEh = runtime.libgccEh?.let { File(outputDir, "libduckdb_mingw_gcc_eh.a") }
             val stagedRstrtmgr = File(outputDir, "libduckdb_mingw_rstrtmgr.a")
             val stagedMingwex = File(outputDir, "libduckdb_mingw_mingwex.a")
             val stagedUcrt = runtime.ucrt?.let { File(outputDir, "libduckdb_mingw_ucrt.a") }
             val stagedShims = File(outputDir, "libduckdb_mingw_shims.a")
             val compatSource = rootProject.file("jni/mingw_compat.c")
             inputs.files(
-                listOfNotNull(runtime.libstdcxx, runtime.rstrtmgr, runtime.mingwex, runtime.ucrt) +
-                    compatSource,
+                listOfNotNull(
+                    runtime.libstdcxx, runtime.libgcc, runtime.libgccEh,
+                    runtime.rstrtmgr, runtime.mingwex, runtime.ucrt,
+                ) + compatSource,
             )
-            outputs.files(listOfNotNull(stagedCxx, stagedRstrtmgr, stagedMingwex, stagedUcrt, stagedShims))
+            outputs.files(
+                listOfNotNull(
+                    stagedCxx, stagedGcc, stagedGccEh, stagedRstrtmgr,
+                    stagedMingwex, stagedUcrt, stagedShims,
+                ),
+            )
             doLast {
                 outputDir.mkdirs()
                 runtime.libstdcxx.copyTo(stagedCxx, overwrite = true)
+                runtime.libgcc.copyTo(stagedGcc, overwrite = true)
+                runtime.libgccEh?.copyTo(stagedGccEh!!, overwrite = true)
                 runtime.rstrtmgr.copyTo(stagedRstrtmgr, overwrite = true)
                 runtime.mingwex.copyTo(stagedMingwex, overwrite = true)
                 runtime.ucrt?.copyTo(stagedUcrt!!, overwrite = true)
@@ -708,6 +725,8 @@ fun registerNativeBuildTasks(
         }
         if (mingwCxx != null) {
             add(File(outputDir, "libduckdb_mingw_cxx.a"))
+            add(File(outputDir, "libduckdb_mingw_gcc.a"))
+            if (mingwCxx.libgccEh != null) add(File(outputDir, "libduckdb_mingw_gcc_eh.a"))
             add(File(outputDir, "libduckdb_mingw_rstrtmgr.a"))
             add(File(outputDir, "libduckdb_mingw_mingwex.a"))
             if (mingwCxx.ucrt != null) add(File(outputDir, "libduckdb_mingw_ucrt.a"))
