@@ -94,6 +94,23 @@ fun resolveAndroidRuntime(abi: String): AndroidRuntime? {
     return AndroidRuntime(cxx, cxxabi, builtins, prebuilt.resolve("bin/llvm-ar").absolutePath)
 }
 
+val androidTargetAbis = mapOf(
+    "androidNativeArm64" to "arm64-v8a",
+    "androidNativeArm32" to "armeabi-v7a",
+    "androidNativeX64" to "x86_64",
+    "androidNativeX86" to "x86",
+)
+
+// A machine may have an Android NDK that does not ship the libc++/builtins
+// archives this build embeds (e.g. a different NDK version preinstalled on a
+// CI runner). Treat those targets as unbuildable instead of failing Gradle
+// configuration for unrelated tasks such as JVM tests or JNI builds.
+fun canBuildTargetWithRuntime(targetName: String): Boolean {
+    if (!canBuildNativeTarget(targetName)) return false
+    val abi = androidTargetAbis[targetName] ?: return true
+    return resolveAndroidRuntime(abi) != null
+}
+
 fun findExecutable(name: String): String? {
     val names = if (hostOs.isWindows && !name.endsWith(".exe", ignoreCase = true)) {
         listOf(name, "$name.exe")
@@ -347,7 +364,7 @@ kotlin {
     // shared nativeMain implementation can call it.
     targets.withType<KotlinNativeTarget>().configureEach {
         val targetName = name
-        val canBuild = canBuildNativeTarget(targetName)
+        val canBuild = canBuildTargetWithRuntime(targetName)
         compilations.getByName("main") {
             cinterops.create("duckdb_kmp") {
                 defFile(project.file("src/nativeInterop/cinterop/duckdb_kmp.def"))
@@ -490,7 +507,7 @@ fun registerNativeBuildTasks(
     val outputDir = layout.buildDirectory.dir("native/$targetName").get().asFile
     val duckdbBuildDir = layout.buildDirectory.dir("cmake-duckdb-$targetName").get().asFile
     val facadeBuildDir = layout.buildDirectory.dir("cmake-duckdb-kmp-$targetName").get().asFile
-    val canBuild = canBuildNativeTarget(targetName)
+    val canBuild = canBuildTargetWithRuntime(targetName)
     val extensionLoader = File(duckdbBuildDir, "src/duckdb_static_extension_loader.c")
     val duckdbArgs = duckdbCmakeArgs(platform, outputDir) + generatorFlags + cmakeFlags
     val facadeArgs = listOf(
@@ -615,9 +632,7 @@ fun registerNativeBuildTasks(
     }
 
     val androidRuntime = if (canBuild && androidAbi != null) {
-        resolveAndroidRuntime(androidAbi) ?: error(
-            "Could not locate the Android NDK libc++/compiler-rt archives for $androidAbi",
-        )
+        resolveAndroidRuntime(androidAbi)
     } else {
         null
     }
@@ -910,12 +925,7 @@ if (hostOs.isMacOsX) {
 }
 
 androidNdkToolchain?.takeIf { it.isFile }?.let { toolchain ->
-    listOf(
-        "androidNativeArm64" to "arm64-v8a",
-        "androidNativeArm32" to "armeabi-v7a",
-        "androidNativeX64" to "x86_64",
-        "androidNativeX86" to "x86",
-    ).forEach { (targetName, abi) ->
+    androidTargetAbis.forEach { (targetName, abi) ->
         val outlineAtomicsFlag = if (abi == "arm64-v8a") " -mno-outline-atomics" else ""
         registerNativeBuildTasks(
             targetName, "android_$abi",
